@@ -12,6 +12,8 @@ import io
 from datetime import datetime, timezone, timedelta
 import logging
 import sqlite3
+from flask import redirect, url_for, jsonify
+
 
 
 logging.basicConfig(level=logging.INFO)
@@ -20,13 +22,14 @@ logger = logging.getLogger(__name__)
 app = Flask(__name__)
 CORS(app)
 # Persistent secret key for Replit environment
-app.secret_key = os.environ.get('FLASK_SECRET_KEY', 'default_stable_secret_key_12345')
+app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-key")
 
-# Enable permanent sessions
-app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(days=7)
-app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
-app.config['SESSION_COOKIE_SECURE'] = False  # Set to True in production with HTTPS
-app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=False,  # TEMPORARY FIX
+)
+
 
 valid_tokens = {}
 
@@ -525,100 +528,69 @@ def init_daily_report_module():
 # Initialize module on startup
 init_daily_report_module()
 
-
 def validate_password_complexity(password):
     if len(password) < 8:
-        return False, "Password must be at least 8 characters."
-    if not re.search(r'[a-zA-Z]', password):
+        return False, "Password must be at least 8 characters long."
+
+    if not re.search(r'[A-Za-z]', password):
         return False, "Password must contain at least one letter."
-    special_chars = len(
-        re.findall(r'[!@#$%^&*()_+\-=\[\]{};\':"\\|,.<>\/?]', password))
-    if special_chars < 2:
+
+    if len(re.findall(r'[!@#$%^&*()_+\-=\[\]{};:\'",.<>/?\\|]', password)) < 2:
         return False, "Password must contain at least two special characters."
+
     return True, "Password is valid."
 
-
 def login_required(f):
-
     @wraps(f)
     def decorated_function(*args, **kwargs):
-        auth_header = request.headers.get('Authorization')
-        if auth_header and auth_header.startswith('Bearer '):
-            token = auth_header.split(' ')[1]
-            if token in valid_tokens:
-                g.current_user_id = valid_tokens[token]['user_id']
-                g.current_user_type = valid_tokens[token].get(
-                    'user_type', 'employee')
-                return f(*args, **kwargs)
-
-        if 'user_id' in session:
-            g.current_user_id = session.get('user_id')
-            g.current_user_type = session.get('user_type', 'employee')
+        if session.get("is_authenticated"):
+            g.current_user_id = session.get("user_id")
+            g.current_user_type = session.get("user_type", "employee")
             return f(*args, **kwargs)
 
-        return jsonify({"error": "Authentication required"}), 401
+        if request.is_json:
+            return jsonify({"error": "Authentication required"}), 401
+
+        return redirect("/login")
 
     return decorated_function
 
 
 def admin_required(f):
-
     @wraps(f)
     def decorated_function(*args, **kwargs):
-        auth_header = request.headers.get('Authorization')
-        is_admin = False
+        if session.get("is_authenticated") and session.get("user_type") == "admin":
+            g.current_user_id = session.get("user_id")
+            return f(*args, **kwargs)
 
-        # Check Bearer token
-        if auth_header and auth_header.startswith('Bearer '):
-            token = auth_header.split(' ')[1]
-            if token in valid_tokens and valid_tokens[token].get(
-                    'user_type') == 'admin':
-                is_admin = True
+        if request.is_json:
+            return jsonify({"error": "Admin access required"}), 403
 
-        # Check session
-        if session.get('user_type') == 'admin' or session.get('admin'):
-            is_admin = True
-
-        if not is_admin:
-            if request.is_json:
-                return jsonify({"error": "Admin access required"}), 403
-            return redirect("/login")
-        return f(*args, **kwargs)
+        return redirect("/login")
 
     return decorated_function
 
 
 def employee_required(f):
-    """Decorator for endpoints that require an authenticated employee.
-
-    Allows either a valid bearer token with user_type 'employee' or a
-    session belonging to an employee. Falls back to `login_required` logic
-    but ensures the user is not an admin.
-    """
-
     @wraps(f)
     def decorated_function(*args, **kwargs):
-        # Reuse login checks
-        auth_header = request.headers.get('Authorization')
-        if auth_header and auth_header.startswith('Bearer '):
-            token = auth_header.split(' ')[1]
-            if token in valid_tokens:
-                g.current_user_id = valid_tokens[token]['user_id']
-                g.current_user_type = valid_tokens[token].get('user_type', 'employee')
-                return f(*args, **kwargs)
-
-        if session.get('user_id'):
-            g.current_user_id = session.get('user_id')
-            g.current_user_type = session.get('user_type', 'employee')
+        if session.get("is_authenticated") and session.get("user_type") == "employee":
+            g.current_user_id = session.get("user_id")
             return f(*args, **kwargs)
 
-        return jsonify({"error": "Authentication required"}), 401
+        if request.is_json:
+            return jsonify({"error": "Employee access required"}), 403
+
+        return redirect("/login")
 
     return decorated_function
 
-
 def get_current_user_id():
-    return getattr(g, 'current_user_id', None) or session.get('user_id')
+    return session.get("user_id")
+
+@app.before_request
+def debug_session():
+    print("SESSION:", dict(session))
 
 
 @app.route("/")
@@ -630,38 +602,28 @@ def index():
 def login_page():
     return render_template("login.html")
 
-
 @app.route("/admin-dashboard")
 def admin_dashboard():
-    # Priority 1: Check session explicitly
-    if session.get('admin') is True or session.get('user_type') == 'admin':
-        return render_template("admin-dashboard.html")
-    
-    # Priority 2: Check for Bearer token in headers or Cookie
-    auth_token = request.headers.get('Authorization', '').replace('Bearer ', '') or request.cookies.get('session_token')
-    
-    if auth_token and auth_token in valid_tokens:
-        token_data = valid_tokens[auth_token]
-        if token_data.get('user_type') == 'admin':
-            # Synchronize session if token is valid but session is missing
-            session['admin'] = True
-            session['user_type'] = 'admin'
-            session['user_id'] = token_data.get('user_id', 0)
-            return render_template("admin-dashboard.html")
-            
-    return redirect("/login")
+    if not session.get("is_authenticated") or session.get("user_type") != "admin":
+        return redirect(url_for("login"))
+
+    return render_template("admin-dashboard.html", username=session.get("username"))
+
 
 
 @app.route("/employee-dashboard")
+@employee_required
 def employee_dashboard():
     return render_template("employee-dashboard.html")
 
 
 @app.route("/super-admin-dashboard")
 @app.route("/admin/daily-reports")
+@admin_required
 def super_admin_dashboard():
     """Super Admin Daily Reports Dashboard"""
     return render_template("super-admin-dashboard.html")
+
 
 
 @app.route('/admin/projects/<int:project_id>')
@@ -818,34 +780,6 @@ def admin_user_detail(user_id):
         return str(e), 500
 
 
-@app.route('/api/session/from-token', methods=['POST'])
-def create_session_from_token():
-    try:
-        data = request.get_json() or {}
-        token = data.get('token')
-        # Fallback to Authorization header
-        if not token:
-            auth = request.headers.get('Authorization') or ''
-            if auth.startswith('Bearer '):
-                token = auth.split(' ', 1)[1]
-
-        if not token:
-            return jsonify({'error': 'Token required'}), 400
-
-        info = valid_tokens.get(token)
-        if not info:
-            return jsonify({'error': 'Invalid token'}), 403
-
-        # Establish server-side session for browser flows
-        session['user_id'] = info.get('user_id')
-        session['user_type'] = info.get('user_type', 'employee')
-        if info.get('user_type') == 'admin':
-            session['admin'] = True
-
-        return jsonify({'ok': True}), 200
-    except Exception as e:
-        logger.exception('Error creating session from token')
-        return jsonify({'error': 'Internal server error'}), 500
 
 
 @app.route("/api/admin/login/step1", methods=["POST"])
@@ -875,44 +809,28 @@ def login_step1():
         }
     ), 200
 
-
 @app.route("/api/admin/login/step2", methods=["POST"])
 def login_step2():
     data = request.get_json() or {}
     otp = data.get("otp") or ""
 
-    if not otp:
-        return jsonify({"error": "OTP is required."}), 400
-
     if otp != ADMIN_OTP:
-        return jsonify({"error": "Invalid OTP provided."}), 400
+        return jsonify({"error": "Invalid OTP"}), 400
 
-    session_token = secrets.token_urlsafe(32)
-    
-    # Crucial: Set session values correctly for admin_required
+  
+    session.clear()
     session.permanent = True
-    session['admin'] = True
-    session['user_id'] = 0
-    session['username'] = 'admin'
-    session['user_type'] = 'admin'
-    session['admin_token'] = session_token
 
-    valid_tokens[session_token] = {
-        'user_id': 0,
-        'username': 'admin',
-        'user_type': 'admin',
-        'created_at': datetime.now(timezone.utc)
-    }
+    session["is_authenticated"] = True
+    session["user_id"] = 0
+    session["username"] = "Super Admin"
+    session["user_type"] = "admin"
 
-    return jsonify({
-        "session_token": session_token,
-        "admin_name": "Super Admin",
-        "success": True,
-        "message": "Login successful"
-    }), 200
+    return jsonify({"success": True}), 200
 
 
 @app.route("/api/admin/dashboard/overdue-items", methods=["GET"])
+
 @admin_required
 def get_overdue_items():
     """Get all overdue items for admin"""
@@ -5361,5 +5279,5 @@ def admin_activity():
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port)
+    app.run(debug=True, host="127.0.0.1", port=5000)
+

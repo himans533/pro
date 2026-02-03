@@ -592,7 +592,11 @@
                             <input type="checkbox" id="adminCaptcha" required />
                             <label for="adminCaptcha" class="recaptcha-label">
                                 <strong>I'm not a robot</strong>
-                                <small>This site is protected by reCAPTCHA and the Google <a href="https://policies.google.com/privacy" target="_blank" style="color: var(--primary);">Privacy Policy</a> and <a href="https://policies.google.com/terms" target="_blank" style="color: var(--primary);">Terms of Service</a> apply.</small>
+                                <small>This site is protected by reCAPTCHA and the Google <a
+                                        href="https://policies.google.com/privacy" target="_blank"
+                                        style="color: var(--primary);">Privacy Policy</a> and <a
+                                        href="https://policies.google.com/terms" target="_blank"
+                                        style="color: var(--primary);">Terms of Service</a> apply.</small>
                             </label>
                         </div>
                         <div class="security-badge">
@@ -697,7 +701,6 @@
         let adminId = null;
         let adminResendTimer = 0;
 
-        // Theme toggle functionality
         function toggleTheme() {
             const body = document.body;
             const isDark = body.classList.toggle('dark-mode');
@@ -867,51 +870,41 @@
             event.preventDefault();
             clearAlert("adminStep2Alert");
 
-            const container = document.getElementById(
-                "adminOtpInputContainer",
-            );
+            const container = document.getElementById("adminOtpInputContainer");
             const otpInputs = container.querySelectorAll(".otp-digit");
-            const otp = Array.from(otpInputs)
-                .map((input) => input.value)
-                .join("");
+            const otp = Array.from(otpInputs).map(i => i.value.trim()).join("");
+
+            otpInputs.forEach(i => i.classList.remove("error"));
 
             if (otp.length !== 6) {
                 showAlert(
                     "adminStep2Alert",
                     "Please enter all 6 digits of the OTP.",
-                    "danger",
+                    "danger"
                 );
-                otpInputs.forEach((input) => input.classList.add("error"));
+                otpInputs.forEach(i => i.classList.add("error"));
                 return;
             }
 
             try {
-                document
-                    .getElementById("adminStep2Loading")
-                    .classList.add("show");
+                const loadingEl = document.getElementById("adminStep2Loading");
+                loadingEl.classList.add("show");
 
-                const response = await fetch(
-                    `${API_BASE}/admin/login/step2`,
-                    {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ admin_id: adminId, otp }),
-                    },
-                );
+                const response = await fetch(`${API_BASE}/admin/login/step2`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    credentials: "include",   // ⭐ VERY IMPORTANT FIX
+                    body: JSON.stringify({ admin_id: adminId, otp })
+                });
 
                 const data = await response.json();
-                document
-                    .getElementById("adminStep2Loading")
-                    .classList.remove("show");
+                loadingEl.classList.remove("show");
 
-                if (!response.ok) {
+                if (!response.ok || !data.success) {
                     showAlert(
                         "adminStep2Alert",
-                        data.error || "OTP verification failed",
-                        "danger",
-                    );
-                    otpInputs.forEach((input) =>
-                        input.classList.add("error"),
+                        data.error || "OTP verification failed.",
+                        "danger"
                     );
                     return;
                 }
@@ -919,30 +912,21 @@
                 showAlert(
                     "adminStep2Alert",
                     "Login successful! Redirecting...",
-                    "success",
+                    "success"
                 );
-                
-                // Set localStorage items first
-                localStorage.setItem("admin_session_token", data.session_token);
-                localStorage.setItem("admin_name", data.admin_name);
-                localStorage.setItem("userRole", "admin");
-                
-                // Explicitly set session cookie for the root path
-                document.cookie = "session_token=" + data.session_token + "; path=/; SameSite=Lax; Max-Age=86400";
-                
-                // Small delay to ensure cookies are processed by the browser
+
+                // Give browser 300ms to store session cookie
                 setTimeout(() => {
-                    window.location.replace("/admin-dashboard");
-                }, 100);
+                    window.location.href = "/admin-dashboard";
+                }, 300);
+
             } catch (error) {
                 console.error("Admin Step2 Error:", error);
-                document
-                    .getElementById("adminStep2Loading")
-                    .classList.remove("show");
+                document.getElementById("adminStep2Loading").classList.remove("show");
                 showAlert(
                     "adminStep2Alert",
                     "Network error. Please try again.",
-                    "danger",
+                    "danger"
                 );
             }
         }
